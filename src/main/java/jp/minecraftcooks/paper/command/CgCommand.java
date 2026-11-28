@@ -73,7 +73,7 @@ public final class CgCommand implements TabExecutor {
     // ---------- kitchen ----------
 
     private void kitchen(CommandSender s, String[] a) {
-        String u = "/cg kitchen <create|remove|list|setspawn|clone|reset>";
+        String u = "/cg kitchen <create|remove|list|setshop|setspawn|clone|reset>";
         if (a.length == 0) {
             usage(s, u);
             return;
@@ -85,16 +85,18 @@ public final class CgCommand implements TabExecutor {
                     msg().send(s, "general.players-only");
                     return;
                 }
-                if (a.length < 3) {
-                    usage(s, "/cg kitchen create <id> <表示名>");
+                if (a.length < 5) {
+                    usage(s, "/cg kitchen create <id> <店> <番号> <表示名>");
                     return;
                 }
                 if (reg.get(a[1]).isPresent()) {
                     msg().send(s, "kitchen.exists", text("id", a[1]));
                     return;
                 }
-                reg.create(a[1], String.join(" ", Arrays.copyOfRange(a, 2, a.length)), p.getWorld());
-                msg().send(s, "kitchen.created", text("id", a[1]));
+                Optional<Integer> n = checkShopNumber(s, a[2], a[3], null);
+                if (n.isEmpty()) return;
+                reg.create(a[1], String.join(" ", Arrays.copyOfRange(a, 4, a.length)), p.getWorld(), a[2], n.get());
+                msg().send(s, "kitchen.created", text("id", a[1]), text("shop", shopName(a[2])), text("number", n.get()));
             }
             case "remove" -> {
                 if (a.length < 2) {
@@ -107,15 +109,19 @@ public final class CgCommand implements TabExecutor {
                 reg.remove(k.get().id());
                 msg().send(s, "kitchen.removed", text("id", a[1]));
             }
-            case "list" -> {
-                msg().send(s, "kitchen.list-header", text("count", reg.all().size()));
-                for (Kitchen k : reg.all()) {
-                    String area = k.hasArea() ? k.corner1() + " 〜 " + k.corner2() : "未登録";
-                    String spawn = k.spawnRaw() == null ? "未登録" : String.format("%.1f,%.1f,%.1f",
-                            k.spawnRaw().getX(), k.spawnRaw().getY(), k.spawnRaw().getZ());
-                    msg().send(s, "kitchen.list-line", text("id", k.id()), text("name", k.displayName()),
-                            text("equip", k.equipment().size()), text("area", area), text("spawn", spawn));
+            case "list" -> list(s);
+            case "setshop" -> {
+                if (a.length < 4) {
+                    usage(s, "/cg kitchen setshop <id> <店> <番号>");
+                    return;
                 }
+                Optional<Kitchen> k = findKitchen(s, a[1]);
+                if (k.isEmpty() || busy(s, k.get())) return;
+                Optional<Integer> n = checkShopNumber(s, a[2], a[3], k.get());
+                if (n.isEmpty()) return;
+                reg.setShop(k.get(), a[2], n.get());
+                msg().send(s, "kitchen.shop-set", text("id", k.get().id()), text("shop", shopName(a[2])),
+                        text("number", n.get()));
             }
             case "setspawn" -> {
                 if (!(s instanceof Player p)) {
@@ -157,6 +163,66 @@ public final class CgCommand implements TabExecutor {
                 msg().send(s, "kitchen.reset", text("id", k.get().id()));
             }
             default -> usage(s, u);
+        }
+    }
+
+    /** 店と番号が正しいか。正しければ番号を返す。self はいま付け直しているキッチン(重複の判定から外す)。 */
+    private Optional<Integer> checkShopNumber(CommandSender s, String shop, String number, Kitchen self) {
+        if (plugin.recipes().shop(shop).isEmpty()) {
+            msg().send(s, "play.shop-unknown", text("shop", shop), text("shops", String.join(", ", plugin.recipes().shopIds())));
+            return Optional.empty();
+        }
+        int n;
+        try {
+            n = Integer.parseInt(number);
+        } catch (NumberFormatException e) {
+            n = 0;
+        }
+        if (n < 1) {
+            msg().send(s, "kitchen.bad-number", text("number", number));
+            return Optional.empty();
+        }
+        Optional<Kitchen> other = plugin.kitchens().find(shop, n);
+        if (other.isPresent() && other.get() != self) {
+            msg().send(s, "kitchen.slot-taken", text("shop", shopName(shop)), text("number", n), text("id", other.get().id()));
+            return Optional.empty();
+        }
+        return Optional.of(n);
+    }
+
+    private String shopName(String shopId) {
+        return plugin.recipes().shop(shopId).map(jp.minecraftcooks.core.recipe.Shop::name).orElse(shopId);
+    }
+
+    private void list(CommandSender s) {
+        KitchenRegistry reg = plugin.kitchens();
+        msg().send(s, "kitchen.list-header", text("count", reg.all().size()));
+        for (Kitchen k : reg.all()) {
+            String area = k.hasArea() ? k.corner1() + " 〜 " + k.corner2() : "未登録";
+            String spawn = k.spawnRaw() == null ? "未登録" : String.format("%.1f,%.1f,%.1f",
+                    k.spawnRaw().getX(), k.spawnRaw().getY(), k.spawnRaw().getZ());
+            String slot = k.shop().isPresent() && k.number().isPresent()
+                    ? shopName(k.shop().get()) + " " + k.number().get() + "番" : "店・番号なし";
+            msg().send(s, "kitchen.list-line", text("id", k.id()), text("name", k.displayName()), text("slot", slot),
+                    text("equip", k.equipment().size()), text("area", area), text("spawn", spawn));
+        }
+        // 番号 × 店 の表。recipes.yml にない店のキッチンも、一覧の行には出ている
+        SortedSet<Integer> nums = new TreeSet<>();
+        for (Kitchen k : reg.all()) k.number().ifPresent(nums::add);
+        if (nums.isEmpty()) return;
+        msg().send(s, "kitchen.table-header");
+        for (int n : nums) {
+            List<String> cells = new ArrayList<>();
+            for (String shop : plugin.recipes().shopIds()) {
+                Optional<Kitchen> k = reg.find(shop, n);
+                String state;
+                if (k.isEmpty()) state = "✘ なし";
+                else if (k.get().isReady()) state = "✔ " + k.get().id();
+                else if (k.get().spawn().isEmpty()) state = "✘ " + k.get().id() + "(スポーンなし)";
+                else state = "✘ " + k.get().id() + "(納品場所なし)";
+                cells.add(shopName(shop) + " " + state);
+            }
+            msg().send(s, "kitchen.table-line", text("number", n), text("cells", String.join(" / ", cells)));
         }
     }
 
@@ -225,7 +291,7 @@ public final class CgCommand implements TabExecutor {
         if (k.isEmpty()) return;
         String mode = a[1].toLowerCase(Locale.ROOT);
         int slot = 0;
-        if (!"area".equals(mode)) {
+        if (!"area".equals(mode) && !"spawn".equals(mode)) {
             Optional<EquipType> t = EquipType.byKey(mode);
             if (t.isEmpty()) {
                 msg().send(s, "wand.bad-type", text("type", a[1]), text("types", equipKeys()));
@@ -249,7 +315,7 @@ public final class CgCommand implements TabExecutor {
     }
 
     private static String equipKeys() {
-        return Arrays.stream(EquipType.values()).map(EquipType::key).collect(Collectors.joining(", ")) + ", area";
+        return Arrays.stream(EquipType.values()).map(EquipType::key).collect(Collectors.joining(", ")) + ", area, spawn";
     }
 
     // ---------- team / exclude / score ----------
@@ -380,26 +446,38 @@ public final class CgCommand implements TabExecutor {
                 }
                 case "kitchen" -> {
                     if (a.length < 3) {
-                        usage(s, "/cg team kitchen <チーム> <キッチンID>");
+                        usage(s, "/cg team kitchen <チーム> <番号|auto>");
                         return;
                     }
                     if (r.team(a[1]).isEmpty()) {
                         msg().send(s, "team.not-found", text("team", a[1]));
                         return;
                     }
-                    if (findKitchen(s, a[2]).isEmpty()) return;
-                    // 同じキッチンを指定していたチームからは外す
-                    for (String other : r.teamIds()) {
-                        if (r.kitchenOf(other).filter(a[2]::equals).isPresent()) r.assignKitchen(other, null);
+                    if (r.isLocked()) throw new IllegalStateException();
+                    if (a[2].equalsIgnoreCase("auto")) {
+                        r.assignNumber(a[1], null);
+                        msg().send(s, "team.kitchen-auto", Messages.comp("team", match.teamName(a[1])));
+                        return;
                     }
-                    r.assignKitchen(a[1], a[2]);
-                    msg().send(s, "team.kitchen-set", Messages.comp("team", match.teamName(a[1])), text("kitchen", a[2]));
+                    int n;
+                    try {
+                        n = Integer.parseInt(a[2]);
+                    } catch (NumberFormatException e) {
+                        n = 0;
+                    }
+                    if (n < 1) {
+                        msg().send(s, "kitchen.bad-number", text("number", a[2]));
+                        return;
+                    }
+                    // 同じ番号を指定していたチームからは外れる
+                    r.assignNumber(a[1], n);
+                    msg().send(s, "team.kitchen-set", Messages.comp("team", match.teamName(a[1])), text("number", n));
                 }
                 case "list" -> {
                     msg().send(s, "team.list-header");
                     for (String id : r.teamIds()) {
                         msg().send(s, "team.list-line", Messages.comp("team", match.teamName(id)), text("id", id),
-                                text("kitchen", r.kitchenOf(id).orElse("自動")), text("members", names(r.members(id))));
+                                text("kitchen", kitchenLabel(id)), text("members", names(r.members(id))));
                     }
                     if (!match.spectators().isEmpty()) {
                         msg().send(s, "team.auto-spectators", text("members", names(match.spectators())));
@@ -415,6 +493,13 @@ public final class CgCommand implements TabExecutor {
         } catch (IllegalStateException e) {
             msg().send(s, "team.locked");
         }
+    }
+
+    /** チームの一覧に出すキッチンの番号。試合中は割り当てた番号、試合の外では指定した番号か「自動」。 */
+    private String kitchenLabel(String teamId) {
+        var match = plugin.match();
+        Optional<Integer> n = match.isRunning() ? match.numberOfTeam(teamId) : match.roster().numberOf(teamId);
+        return n.map(x -> x + "番").orElse("自動");
     }
 
     private void exclude(CommandSender s, String[] a) {
@@ -477,7 +562,8 @@ public final class CgCommand implements TabExecutor {
         if (a.length >= 1) {
             k = findKitchen(s, a[0]);
         } else {
-            k = plugin.kitchens().all().stream().filter(x -> plugin.isKitchenBusy(x.id())).findFirst()
+            k = plugin.kitchens().all().stream().filter(x -> match.isPlayingIn(x.id())).findFirst()
+                    .or(() -> plugin.kitchens().all().stream().filter(x -> plugin.isKitchenBusy(x.id())).findFirst())
                     .or(() -> plugin.kitchens().all().stream().findFirst());
             if (k.isEmpty()) msg().send(s, "kitchen.not-found", text("id", "-"));
         }
@@ -540,7 +626,7 @@ public final class CgCommand implements TabExecutor {
             return;
         }
         if (a.length == 0) {
-            usage(s, "/cg practice <キッチンID> [店] / /cg practice stop");
+            usage(s, "/cg practice <キッチンID> / /cg practice stop");
             return;
         }
         if (a[0].equalsIgnoreCase("stop")) {
@@ -555,7 +641,11 @@ public final class CgCommand implements TabExecutor {
             msg().send(s, "play.practice-busy");
             return;
         }
-        String shopId = a.length >= 2 ? a[1] : plugin.recipes().shopIds().get(0);
+        if (k.get().shop().isEmpty()) {
+            msg().send(s, "play.practice-no-shop", text("id", k.get().id()));
+            return;
+        }
+        String shopId = k.get().shop().get();
         Optional<jp.minecraftcooks.core.recipe.Shop> shop = plugin.recipes().shop(shopId);
         if (shop.isEmpty()) {
             msg().send(s, "play.shop-unknown", text("shop", shopId), text("shops", String.join(", ", plugin.recipes().shopIds())));
@@ -593,13 +683,23 @@ public final class CgCommand implements TabExecutor {
         return plugin.kitchens().all().stream().map(Kitchen::id).toList();
     }
 
+    /** 登録ずみの番号と、その次の番号。 */
+    private List<String> kitchenNumbers() {
+        SortedSet<Integer> nums = new TreeSet<>();
+        for (Kitchen k : plugin.kitchens().all()) k.number().ifPresent(nums::add);
+        nums.add(nums.isEmpty() ? 1 : nums.last() + 1);
+        return nums.stream().map(String::valueOf).toList();
+    }
+
     private List<String> complete(String[] a) {
         if (a.length == 1) return List.of("match", "team", "exclude", "score", "kitchen", "wand", "practice", "spectate", "settings", "reload");
         String sub = a[0].toLowerCase(Locale.ROOT);
         if (sub.equals("kitchen")) {
-            if (a.length == 2) return List.of("create", "remove", "list", "setspawn", "clone", "reset");
+            if (a.length == 2) return List.of("create", "remove", "list", "setshop", "setspawn", "clone", "reset");
             String op = a[1].toLowerCase(Locale.ROOT);
             if (a.length == 3 && !op.equals("create") && !op.equals("list")) return kitchenIds();
+            if (a.length == 4 && (op.equals("create") || op.equals("setshop"))) return plugin.recipes().shopIds();
+            if (a.length == 5 && (op.equals("create") || op.equals("setshop"))) return kitchenNumbers();
             if (a.length == 4 && op.equals("clone")) return kitchenIds();
         }
         if (sub.equals("team")) {
@@ -614,7 +714,11 @@ public final class CgCommand implements TabExecutor {
                 if (op.equals("add")) return onlineNames();
                 if (op.equals("move")) return teams;
                 if (op.equals("color")) return List.copyOf(net.kyori.adventure.text.format.NamedTextColor.NAMES.keys());
-                if (op.equals("kitchen")) return kitchenIds();
+                if (op.equals("kitchen")) {
+                    List<String> l = new ArrayList<>(kitchenNumbers());
+                    l.add("auto");
+                    return l;
+                }
             }
         }
         if (sub.equals("exclude")) {
@@ -641,7 +745,6 @@ public final class CgCommand implements TabExecutor {
                 l.add("stop");
                 return l;
             }
-            if (a.length == 3) return plugin.recipes().shopIds();
         }
         if (sub.equals("wand")) {
             if (a.length == 2) return kitchenIds();
@@ -649,6 +752,7 @@ public final class CgCommand implements TabExecutor {
                 List<String> l = new ArrayList<>();
                 for (EquipType t : EquipType.values()) l.add(t.key());
                 l.add("area");
+                l.add("spawn");
                 return l;
             }
             if (a.length == 4 && a[2].equalsIgnoreCase("counter")) {

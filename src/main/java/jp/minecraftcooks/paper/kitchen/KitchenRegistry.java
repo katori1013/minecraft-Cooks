@@ -3,6 +3,7 @@ package jp.minecraftcooks.paper.kitchen;
 import jp.minecraftcooks.core.BlockPos;
 import jp.minecraftcooks.core.EquipType;
 import jp.minecraftcooks.core.kitchen.EquipmentDef;
+import jp.minecraftcooks.core.kitchen.KitchenSlots;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.configuration.ConfigurationSection;
@@ -36,6 +37,7 @@ public final class KitchenRegistry {
             ConfigurationSection s = root.getConfigurationSection(id);
             if (s == null) continue;
             Kitchen k = new Kitchen(id, s.getString("name", id), s.getString("world"));
+            if (s.isString("shop") && s.isInt("number")) k.setShop(s.getString("shop"), s.getInt("number"));
             if (s.isString("corner1")) k.setCorner1(BlockPos.parse(s.getString("corner1")));
             if (s.isString("corner2")) k.setCorner2(BlockPos.parse(s.getString("corner2")));
             ConfigurationSection sp = s.getConfigurationSection("spawn");
@@ -62,6 +64,8 @@ public final class KitchenRegistry {
             String b = "kitchens." + k.id() + ".";
             y.set(b + "name", k.displayName());
             y.set(b + "world", k.worldName());
+            k.shop().ifPresent(v -> y.set(b + "shop", v));
+            k.number().ifPresent(v -> y.set(b + "number", v));
             if (k.corner1() != null) y.set(b + "corner1", k.corner1().toString());
             if (k.corner2() != null) y.set(b + "corner2", k.corner2().toString());
             Optional.ofNullable(k.spawnRaw()).ifPresent(l -> {
@@ -88,12 +92,36 @@ public final class KitchenRegistry {
         }
     }
 
-    public Kitchen create(String id, String name, World world) {
+    public Kitchen create(String id, String name, World world, String shop, int number) {
         if (kitchens.containsKey(id)) throw new IllegalArgumentException("すでにあるキッチン: " + id);
         Kitchen k = new Kitchen(id, name, world.getName());
+        k.setShop(shop, number);
         kitchens.put(id, k);
         save();
         return k;
+    }
+
+    /** 店と番号を付け直す。 */
+    public void setShop(Kitchen k, String shop, int number) {
+        k.setShop(shop, number);
+        save();
+    }
+
+    /** その店と番号を持つキッチン。 */
+    public Optional<Kitchen> find(String shop, int number) {
+        return kitchens.values().stream()
+                .filter(k -> k.shop().filter(shop::equals).isPresent() && k.number().filter(n -> n == number).isPresent())
+                .findFirst();
+    }
+
+    /** 店と番号のあるキッチンの表。 */
+    public KitchenSlots slots() {
+        List<KitchenSlots.Slot> l = new ArrayList<>();
+        for (Kitchen k : kitchens.values()) {
+            if (k.shop().isEmpty() || k.number().isEmpty()) continue;
+            l.add(new KitchenSlots.Slot(k.id(), k.shop().get(), k.number().get(), k.isReady()));
+        }
+        return new KitchenSlots(l);
     }
 
     public void remove(String id) {

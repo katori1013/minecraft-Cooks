@@ -4,8 +4,10 @@ import io.papermc.paper.event.player.PrePlayerAttackEntityEvent;
 import jp.minecraftcooks.core.BlockPos;
 import jp.minecraftcooks.core.EquipType;
 import jp.minecraftcooks.core.kitchen.EquipmentDef;
+import jp.minecraftcooks.core.kitchen.SpawnPoint;
 import jp.minecraftcooks.paper.Messages;
 import jp.minecraftcooks.paper.item.CustomItems;
+import org.bukkit.Location;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -114,6 +116,10 @@ public final class WandListener implements Listener {
             registry.save();
             return;
         }
+        if ("spawn".equals(wand.mode())) {
+            useSpawn(p, k, pos, right);
+            return;
+        }
         Optional<KitchenRegistry.Located> here = registry.at(p.getWorld(), pos);
         if (!right) {
             if (here.isEmpty()) {
@@ -145,5 +151,25 @@ public final class WandListener implements Listener {
         registry.addEquipment(k, def);
         entities.spawn(k, def);
         msg.send(p, "wand.registered", text("type", type.get().key() + (slot > 0 ? " #" + slot : "")), text("pos", pos));
+    }
+
+    /** スポーンのワンド。右クリックでブロックの上をスポーンに、左クリックで足場のスポーンを消す。ブロックは変えない。 */
+    private void useSpawn(Player p, Kitchen k, BlockPos pos, boolean right) {
+        Messages msg = messages.get();
+        if (right) {
+            SpawnPoint sp = SpawnPoint.onTopOf(pos, p.getLocation().getYaw());
+            k.setSpawn(new Location(p.getWorld(), sp.x(), sp.y(), sp.z(), sp.yaw(), 0f));
+            registry.save();
+            msg.send(p, "wand.spawn-set", text("id", k.id()), text("pos", pos));
+            return;
+        }
+        Location cur = k.spawnRaw();
+        if (cur == null || !SpawnPoint.blockUnder(cur.getX(), cur.getY(), cur.getZ()).equals(pos)) {
+            msg.send(p, "wand.no-spawn-here");
+            return;
+        }
+        k.setSpawn(null);
+        registry.save();
+        msg.send(p, "wand.spawn-removed", text("id", k.id()));
     }
 }

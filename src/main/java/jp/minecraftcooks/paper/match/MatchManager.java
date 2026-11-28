@@ -4,6 +4,7 @@ import jp.minecraftcooks.MinecraftCooksPlugin;
 import jp.minecraftcooks.core.BlockPos;
 import jp.minecraftcooks.core.Settings;
 import jp.minecraftcooks.core.kitchen.EquipmentDef;
+import jp.minecraftcooks.core.kitchen.KitchenSlots;
 import jp.minecraftcooks.core.recipe.Shop;
 import jp.minecraftcooks.core.score.Ranking;
 import jp.minecraftcooks.core.score.TeamResult;
@@ -53,6 +54,10 @@ public final class MatchManager implements KitchenAccess, Listener {
     private final Set<UUID> excluded = new HashSet<>();
     private final Set<UUID> spectators = new HashSet<>();
     private final Map<String, KitchenRuntime> runtimes = new LinkedHashMap<>();
+    /** この試合でチームに割り当てたキッチンの番号。 */
+    private final Map<String, Integer> numbers = new LinkedHashMap<>();
+    /** この試合で使うキッチン(使う店 × 割り当てた番号)。休憩中も含めて、試合のあいだは使用中。 */
+    private final Set<String> reserved = new HashSet<>();
     private final Map<String, Totals> totals = new LinkedHashMap<>();
     private final Map<UUID, Location> returnTo = new HashMap<>();
     /** 試合の終わりにオフラインだった人。次に入ってきたとき、持ち物を消して元の場所へ戻す。 */
@@ -112,7 +117,7 @@ public final class MatchManager implements KitchenAccess, Listener {
     }
 
     public boolean isBusy(String kitchenId) {
-        return isRunning() && runtimes.values().stream().anyMatch(r -> r.kitchen().id().equals(kitchenId));
+        return isRunning() && reserved.contains(kitchenId);
     }
 
     /** 表示用: 合計点(試合中は、いまのラウンドの得点も足す)。 */
@@ -173,54 +178,46 @@ public final class MatchManager implements KitchenAccess, Listener {
                 return;
             }
         }
-        // 練習中の人は止める
-        for (Player p : Bukkit.getOnlinePlayers()) plugin.practice().stop(p);
-
-        // キッチンの割り当て: 運営が指定したものはそのまま、残りは空いているキッチンからランダム
-        List<Kitchen> ready = plugin.kitchens().all().stream()
-                .filter(k -> k.spawn().isPresent() && !k.counters().isEmpty()).toList();
-        Set<String> used = new HashSet<>();
-        for (String t : teams) roster.kitchenOf(t).ifPresent(used::add);
-        List<Kitchen> free = new ArrayList<>(ready.stream().filter(k -> !used.contains(k.id())).toList());
-        Collections.shuffle(free);
-        int needed = (int) teams.stream().filter(t -> roster.kitchenOf(t).isEmpty()).count();
-        if (free.size() < needed) {
-            msg().send(s, "match.not-enough-kitchens", text("teams", teams.size()), text("kitchens", ready.size()));
-            return;
-        }
-        Map<String, Kitchen> assign = new LinkedHashMap<>();
-        Iterator<Kitchen> it = free.iterator();
-        for (String t : teams) {
-            Optional<String> kid = roster.kitchenOf(t);
-            Kitchen k = kid.isPresent() ? plugin.kitchens().get(kid.get()).orElse(null) : it.next();
-            if (k == null || k.spawn().isEmpty()) {
-                msg().send(s, "match.kitchen-not-ready", text("id", kid.orElse("?")));
-                return;
-            }
-            assign.put(t, k);
-        }
-        if (new HashSet<>(assign.values()).size() != assign.size()) {
-            msg().send(s, "match.not-enough-kitchens", text("teams", teams.size()), text("kitchens", ready.size()));
-            return;
-        }
         Optional<String> wantShop = shopId;
         if (wantShop.isPresent() && plugin.recipes().shop(wantShop.get()).isEmpty()) {
             msg().send(s, "play.shop-unknown", text("shop", wantShop.get()),
                     text("shops", String.join(", ", plugin.recipes().shopIds())));
             return;
         }
-        for (Map.Entry<String, Kitchen> e : assign.entrySet()) roster.assignKitchen(e.getKey(), e.getValue().id());
+        List<String> ids = plugin.recipes().shopIds();
+        List<String> shops = m == Mode.NORMAL ? List.copyOf(ids)
+                : List.of(wantShop.orElse(ids.get(new Random().nextInt(ids.size()))));
+
+        // キッチンの番号: 運営が指定したものはそのまま、残りは使える番号からランダム
+        KitchenSlots slots = plugin.kitchens().slots();
+        Map<String, Integer> fixed = new HashMap<>();
+        for (String t : teams) roster.numberOf(t).ifPresent(n -> fixed.put(t, n));
+        KitchenSlots.Assignment as = slots.assign(teams, fixed, shops, new Random());
+        if (as.problem().isPresent()) {
+            KitchenSlots.Problem p = as.problem().get();
+            if (p.kind().equals("missing")) {
+                msg().send(s, "match.number-missing", comp("team", teamName(p.team())), text("number", p.number()),
+                        text("shops", shopNames(p.shops())));
+            } else {
+                msg().send(s, "match.not-enough-kitchens", text("teams", teams.size()), text("kitchens", p.number()),
+                        text("shops", shopNames(shops)));
+            }
+            return;
+        }
         for (String t : teams) {
             int n = roster.members(t).size();
             if (n != 5) msg().send(s, "match.team-size-warning", comp("team", teamName(t)), text("count", n));
         }
+        // 練習中の人は止める
+        for (Player p : Bukkit.getOnlinePlayers()) plugin.practice().stop(p);
 
         mode = m;
-        List<String> ids = plugin.recipes().shopIds();
-        if (m == Mode.NORMAL) {
-            shopOrder = List.copyOf(ids);
-        } else {
-            shopOrder = List.of(wantShop.orElse(ids.get(new Random().nextInt(ids.size()))));
+        shopOrder = shops;
+        numbers.clear();
+        numbers.putAll(as.numbers());
+        reserved.clear();
+        for (String shop : shops) {
+            for (int n : numbers.values()) slots.find(shop, n).ifPresent(sl -> reserved.add(sl.kitchenId()));
         }
         roster.lock();
         totals.clear();
@@ -232,6 +229,22 @@ public final class MatchManager implements KitchenAccess, Listener {
         broadcast("match.started", text("mode", plainMsg(m == Mode.QUICK ? "match.mode-quick" : "match.mode-normal")));
         hud.show();
         beginRound(0);
+    }
+
+    /** いまのラウンドで、チームが遊んでいるキッチンか。 */
+    public boolean isPlayingIn(String kitchenId) {
+        return isRunning() && runtimes.values().stream().anyMatch(r -> r.kitchen().id().equals(kitchenId));
+    }
+
+    /** この試合でチームが使うキッチンの番号。 */
+    public Optional<Integer> numberOfTeam(String teamId) {
+        return Optional.ofNullable(numbers.get(teamId));
+    }
+
+    private String shopNames(List<String> shopIds) {
+        List<String> out = new ArrayList<>();
+        for (String id : shopIds) out.add(plugin.recipes().shop(id).map(Shop::name).orElse(id));
+        return String.join("・", out);
     }
 
     private String plainMsg(String key) {
@@ -249,7 +262,7 @@ public final class MatchManager implements KitchenAccess, Listener {
         Shop shop = currentShop().orElseThrow();
         long seed = System.nanoTime();
         for (String t : roster.teamIds()) {
-            Kitchen k = plugin.kitchens().get(roster.kitchenOf(t).orElseThrow()).orElseThrow();
+            Kitchen k = plugin.kitchens().find(shop.id(), numbers.get(t)).orElseThrow();
             KitchenRuntime rt = plugin.newRuntime(k, shop, seed, () -> new ArrayList<>(onlineMembers(t)));
             rt.setActive(false);
             runtimes.put(t, rt);
@@ -381,6 +394,7 @@ public final class MatchManager implements KitchenAccess, Listener {
             }
         }
         returnTo.clear();
+        reserved.clear();
         roster.unlock();
         hud.hide();
     }

@@ -14,11 +14,24 @@ class TeamRosterTest {
         r.createTeam("team-1", "赤チーム", "red");
         UUID p = UUID.randomUUID();
         r.addMember("team-1", p);
-        r.assignKitchen("team-1", "kitchen-1");
+        r.assignNumber("team-1", 2);
         r.lock();
         // 抜けて戻っても、名簿はオンラインかどうかを持たないので同じ値を返す
         assertEquals(Optional.of("team-1"), r.teamOf(p));
-        assertEquals(Optional.of("kitchen-1"), r.kitchenOf("team-1"));
+        assertEquals(Optional.of(2), r.numberOf("team-1"));
+    }
+
+    @Test
+    void assignNumberMovesFromOtherTeam() {
+        TeamRoster r = new TeamRoster();
+        r.createTeam("team-1", "赤チーム", "red");
+        r.createTeam("team-2", "青チーム", "blue");
+        r.assignNumber("team-1", 3);
+        r.assignNumber("team-2", 3);
+        assertTrue(r.numberOf("team-1").isEmpty());
+        assertEquals(Optional.of(3), r.numberOf("team-2"));
+        r.assignNumber("team-2", null);
+        assertTrue(r.numberOf("team-2").isEmpty());
     }
 
     @Test

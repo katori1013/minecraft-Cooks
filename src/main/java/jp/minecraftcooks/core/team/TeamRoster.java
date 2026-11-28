@@ -14,7 +14,8 @@ public final class TeamRoster {
         private String name;
         private String color;
         private final LinkedHashSet<UUID> members = new LinkedHashSet<>();
-        private String kitchenId;
+        /** キッチンの番号。null なら試合の開始時に自動で決める。 */
+        private Integer kitchenNumber;
 
         Team(String id, String name, String color) {
             this.id = id;
@@ -26,7 +27,7 @@ public final class TeamRoster {
         public String name() { return name; }
         public String color() { return color; }
         public Set<UUID> members() { return Collections.unmodifiableSet(members); }
-        public Optional<String> kitchenId() { return Optional.ofNullable(kitchenId); }
+        public Optional<Integer> kitchenNumber() { return Optional.ofNullable(kitchenNumber); }
     }
 
     private final Map<String, Team> teams = new LinkedHashMap<>();
@@ -69,18 +70,18 @@ public final class TeamRoster {
     public void setName(String teamId, String name) { require(teamId).name = name; }
     public void setColor(String teamId, String color) { require(teamId).color = color; }
 
-    public void assignKitchen(String teamId, String kitchenId) {
+    /** キッチンの番号を指定する。null で指定を外す。同じ番号を指定していたほかのチームからは外す。 */
+    public void assignNumber(String teamId, Integer number) {
         checkUnlocked();
-        require(teamId).kitchenId = kitchenId;
+        Team t = require(teamId);
+        if (number != null) {
+            for (Team o : teams.values()) if (number.equals(o.kitchenNumber)) o.kitchenNumber = null;
+        }
+        t.kitchenNumber = number;
     }
 
-    public Optional<String> kitchenOf(String teamId) {
-        return require(teamId).kitchenId();
-    }
-
-    public Optional<String> teamOfKitchen(String kitchenId) {
-        for (Team t : teams.values()) if (kitchenId.equals(t.kitchenId)) return Optional.of(t.id);
-        return Optional.empty();
+    public Optional<Integer> numberOf(String teamId) {
+        return require(teamId).kitchenNumber();
     }
 
     public void lock() { locked = true; }

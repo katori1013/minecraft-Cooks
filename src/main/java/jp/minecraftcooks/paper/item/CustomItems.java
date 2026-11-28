@@ -70,7 +70,8 @@ public final class CustomItems {
         ItemStack stack = new ItemStack(Material.PAPER, 1);
         ItemMeta meta = stack.getItemMeta();
         meta.setItemModel(modelFor("wand"));
-        String label = "area".equals(mode) ? "範囲" : mode + (slot > 0 ? " #" + slot : "");
+        String label = "area".equals(mode) ? "範囲" : "spawn".equals(mode) ? "スポーン"
+                : mode + (slot > 0 ? " #" + slot : "");
         meta.displayName(Component.text("設備登録ワンド: " + kitchenId + " / " + label, NamedTextColor.GOLD)
                 .decoration(TextDecoration.ITALIC, false));
         meta.lore(List.of(

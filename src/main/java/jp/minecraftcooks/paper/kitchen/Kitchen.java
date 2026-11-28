@@ -20,6 +20,9 @@ public final class Kitchen {
     private BlockPos corner1;
     private BlockPos corner2;
     private Location spawn;
+    /** 店のID(recipes.yml の shops のキー)と番号。前の版で作ったキッチンには、どちらもないことがある。 */
+    private String shop;
+    private Integer number;
     private final List<EquipmentDef> equipment = new ArrayList<>();
 
     public Kitchen(String id, String displayName, String worldName) {
@@ -54,6 +57,18 @@ public final class Kitchen {
     public Location spawnRaw() { return spawn == null ? null : spawn.clone(); }
 
     public void setSpawn(Location l) { spawn = l == null ? null : l.clone(); }
+
+    public Optional<String> shop() { return Optional.ofNullable(shop); }
+    public Optional<Integer> number() { return Optional.ofNullable(number); }
+    void setShop(String shop, Integer number) {
+        this.shop = shop;
+        this.number = number;
+    }
+
+    /** 試合や練習に使えるか: スポーンと納品場所があり、ワールドが読み込まれている。 */
+    public boolean isReady() {
+        return spawn().isPresent() && !counters().isEmpty();
+    }
 
     public List<EquipmentDef> equipment() { return List.copyOf(equipment); }
 
