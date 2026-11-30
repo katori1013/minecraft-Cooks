@@ -1,0 +1,25 @@
+name: build
+
+on:
+  push:
+    branches: [main]      # main に push したら自動で動く
+  workflow_dispatch:      # GitHub の画面からボタンで手動実行もできる
+
+permissions:
+  contents: read          # リポジトリは読むだけ(書き換えはできない)
+
+jobs:
+  build:
+    runs-on: ubuntu-latest            # GitHub が用意する Linux の PC で動かす
+    steps:
+      - uses: actions/checkout@v4     # リポジトリの中身を持ってくる
+      - uses: actions/setup-java@v4   # JDK 21 を入れる
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle               # ダウンロードした物を覚えておいて、次から速くする
+      - run: ./gradlew build          # テスト + jar 作成
+      - uses: actions/upload-artifact@v4   # できた jar をダウンロードできるように置く
+        with:
+          name: minecraft-cooks-jar
+          path: build/libs/*.jar
